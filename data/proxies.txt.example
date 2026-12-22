@@ -1,0 +1,3 @@
+# По одному прокси на строку: user:password@host:port
+# Без файла data/proxies.txt запросы идут напрямую.
+# user:password@203.0.113.10:3128
