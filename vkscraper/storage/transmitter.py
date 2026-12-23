@@ -5,6 +5,7 @@ import aiohttp
 import orjson
 
 from vkscraper import config
+from vkscraper.storage.dedup import UrlDeduplicator
 
 
 class BatchTransmitter:
@@ -76,6 +77,11 @@ class BatchTransmitter:
             return 0
         return None
 
+    def save_for_later(self, batch: list[dict]) -> None:
+        """Откладывает непроверенную пачку: перед отправкой она пройдёт дедуп."""
+        if self.send_enabled:
+            self._save_failed_batch(orjson.dumps(batch))
+
     def _save_failed_batch(self, payload_bytes: bytes) -> None:
         try:
             with open(config.FAILED_BATCHES_FILE, "ab") as f:
@@ -84,19 +90,22 @@ class BatchTransmitter:
         except Exception as e:
             print(f"  [!] Не удалось сохранить резервный батч: {e}")
 
-    async def flush_failed_batches(self) -> int:
-        """Доотправляет ранее сохранённые батчи, если коллектор снова в сети."""
-        if not self.send_enabled or not os.path.exists(config.FAILED_BATCHES_FILE):
-            return 0
-
+    async def flush_failed_batches(self, deduplicator: UrlDeduplicator) -> int:
+        """Доотправляет сохранённые батчи, заново проверяя каждый на дубли."""
         tmp_file = config.FAILED_BATCHES_FILE + ".processing"
-        try:
-            os.replace(config.FAILED_BATCHES_FILE, tmp_file)
-        except OSError:
+        if not self.send_enabled:
             return 0
+        # .processing остаётся после прерванного запуска: сначала разбираем его
+        if not os.path.exists(tmp_file):
+            try:
+                os.replace(config.FAILED_BATCHES_FILE, tmp_file)
+            except OSError:
+                return 0
 
         total_recovered = 0
         still_failed: list[bytes] = []
+
+        check_available = True
 
         with open(tmp_file, "rb") as f:
             for line in f:
@@ -104,6 +113,20 @@ class BatchTransmitter:
                 if not line:
                     continue
                 batch = orjson.loads(line)
+                duplicates = (
+                    await deduplicator.find_duplicates([it["url"] for it in batch])
+                    if check_available
+                    else None
+                )
+                if duplicates is None:
+                    # API недоступен: остальное тоже оставляем до следующего прохода
+                    check_available = False
+                    still_failed.append(line)
+                    continue
+                batch = [it for it in batch if it["url"] not in duplicates]
+                if not batch:
+                    continue
+                line = orjson.dumps(batch)
                 acc = await self.send_batch(batch, save_on_fail=False)
                 if acc is not None:
                     total_recovered += acc

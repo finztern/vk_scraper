@@ -1,5 +1,4 @@
 import asyncio
-import contextlib
 import signal
 import sys
 import time
@@ -76,11 +75,7 @@ async def async_main():
     async with (
         AsyncSession(impersonate="chrome131", max_clients=max_clients) as http,
         BatchTransmitter(config.STORE_URL, send_enabled) as transmitter,
-        (
-            UrlDeduplicator(proxy_manager.proxy_urls)
-            if config.DEDUP_ENABLED
-            else contextlib.nullcontext()
-        ) as deduplicator,
+        UrlDeduplicator(proxy_manager.proxy_urls) as deduplicator,
     ):
         t_warm = time.perf_counter()
         print("[Prewarm] Прогреваю пул токенов для прокси...")

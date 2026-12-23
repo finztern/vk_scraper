@@ -12,7 +12,8 @@ class UrlDeduplicator:
     Проверка URL через Exorde pre-check API перед отправкой в коллектор.
 
     Каждая пачка уходит DEDUP_HEDGE одинаковыми параллельными запросами через разные
-    прокси, берётся первый успешный ответ. Если упали все, пачка проходит без фильтрации.
+    прокси, берётся первый успешный ответ. Если упали все, попытка повторяется до DEDUP_ATTEMPTS
+    раз. Непроверенные комментарии в коллектор не отправляются.
     Сбои этого API не отправляют прокси в карантин пула VK.
     """
 
@@ -48,7 +49,16 @@ class UrlDeduplicator:
         return set(data)
 
     async def find_duplicates(self, urls: list[str]) -> set[str] | None:
-        """Множество уже виденных URL или None, если все запросы упали."""
+        """Множество уже виденных URL или None, если проверить не удалось."""
+        for attempt in range(1, config.DEDUP_ATTEMPTS + 1):
+            result = await self._hedged_request(urls)
+            if result is not None:
+                return result
+            if attempt < config.DEDUP_ATTEMPTS:
+                await asyncio.sleep(attempt)
+        return None
+
+    async def _hedged_request(self, urls: list[str]) -> set[str] | None:
         tasks = [
             asyncio.create_task(self._request(urls, next(self._proxies)))
             for _ in range(config.DEDUP_HEDGE)
@@ -64,5 +74,5 @@ class UrlDeduplicator:
             for task in tasks:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
-        print(f"  [Dedup] Все запросы упали, пачка идёт без проверки: {error}")
+        print(f"  [Dedup] Все запросы упали: {error}")
         return None

@@ -19,11 +19,11 @@ async def run_pipeline_pass(
     transmitter: BatchTransmitter,
     target_limit: int | None,
     single_urls: list[str],
-    deduplicator: UrlDeduplicator | None = None,
+    deduplicator: UrlDeduplicator,
 ) -> tuple[int, int, int]:
     """Один полный прогон потокового конвейера (Walls -> Comments + Deep Threads -> Transmitter)."""
     t0 = time.perf_counter()
-    await transmitter.flush_failed_batches()
+    await transmitter.flush_failed_batches(deduplicator)
 
     posts_queue: asyncio.Queue[tuple[str, int, int] | None] = asyncio.Queue(
         maxsize=config.POSTS_QUEUE_MAXSIZE
@@ -34,8 +34,6 @@ async def run_pipeline_pass(
     dedup_queue: asyncio.Queue[dict | None] = asyncio.Queue(
         maxsize=config.SEND_QUEUE_MAXSIZE
     )
-    # без дедупа комментарии идут сразу в очередь отправки
-    output_queue = dedup_queue if deduplicator else send_queue
     stop_event = asyncio.Event()
 
     metrics = {
@@ -138,7 +136,7 @@ async def run_pipeline_pass(
                         while not stop_event.is_set():
                             try:
                                 await asyncio.wait_for(
-                                    output_queue.put(item), timeout=0.5
+                                    dedup_queue.put(item), timeout=0.5
                                 )
                                 break
                             except asyncio.TimeoutError:
@@ -167,14 +165,17 @@ async def run_pipeline_pass(
             ):
                 continue
 
-            duplicates = await deduplicator.find_duplicates([it["url"] for it in batch])
-            if duplicates is None:
-                metrics["unchecked"] += len(batch)
-                fresh = batch
-            else:
-                fresh = [it for it in batch if it["url"] not in duplicates]
-                metrics["duplicates"] += len(batch) - len(fresh)
+            unique = list({it["url"]: it for it in batch}.values())
+            metrics["duplicates"] += len(batch) - len(unique)
             batch = []
+
+            duplicates = await deduplicator.find_duplicates([it["url"] for it in unique])
+            if duplicates is None:
+                metrics["unchecked"] += len(unique)
+                transmitter.save_for_later(unique)
+                continue
+            fresh = [it for it in unique if it["url"] not in duplicates]
+            metrics["duplicates"] += len(unique) - len(fresh)
 
             for item in fresh:
                 while not stop_event.is_set():
@@ -257,7 +258,7 @@ async def run_pipeline_pass(
     ]
     dedup_tasks = [
         asyncio.create_task(dedup_worker())
-        for _ in range(config.DEDUP_WORKERS if deduplicator else 0)
+        for _ in range(config.DEDUP_WORKERS)
     ]
     transmitter_task = asyncio.create_task(transmitter_worker())
 
@@ -316,7 +317,7 @@ async def run_pipeline_pass(
         f"\n[Прогон завершён за {elapsed:.2f} сек | {speed:.1f} комм./сек] "
         f"Постов: {metrics['posts_done']}, глубоких веток: {metrics['deep_threads_done']}, "
         f"валидных комм.: {metrics['valid_comments']}, принято (to_gpu): {metrics['accepted_comments']}, "
-        f"дублей отсеяно: {metrics['duplicates']}, без проверки: {metrics['unchecked']}"
+        f"дублей отсеяно: {metrics['duplicates']}, отложено без проверки: {metrics['unchecked']}"
     )
     return (
         metrics["posts_done"],

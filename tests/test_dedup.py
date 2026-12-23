@@ -39,7 +39,7 @@ def test_pipeline_filters_in_batches(monkeypatch):
             return {u for u in urls if u.endswith("reply=1")}
 
     class Transmitter:
-        async def flush_failed_batches(self):
+        async def flush_failed_batches(self, deduplicator):
             return 0
 
         async def send_batch(self, batch):
@@ -68,3 +68,36 @@ def test_pipeline_filters_in_batches(monkeypatch):
     )
     assert len(sent) == 119
     assert sum(sizes) == 120 and max(sizes) == 50
+
+
+def test_unchecked_items_are_never_sent(monkeypatch, tmp_path):
+    from vkscraper.storage.transmitter import BatchTransmitter
+
+    path = tmp_path / "failed.jsonl"
+    monkeypatch.setattr(config, "FAILED_BATCHES_FILE", str(path))
+
+    class Dedup:
+        result = None
+
+        async def find_duplicates(self, urls):
+            return self.result
+
+    async def run():
+        sent = []
+        transmitter, dedup = BatchTransmitter(), Dedup()
+
+        async def send_batch(batch, save_on_fail=True):
+            sent.extend(batch)
+            return len(batch)
+
+        transmitter.send_batch = send_batch
+        transmitter.save_for_later([{"url": "u1"}, {"url": "u2"}])
+
+        await transmitter.flush_failed_batches(dedup)
+        assert sent == [] and path.exists()
+
+        dedup.result = {"u1"}
+        await transmitter.flush_failed_batches(dedup)
+        assert sent == [{"url": "u2"}] and not path.exists()
+
+    asyncio.run(run())

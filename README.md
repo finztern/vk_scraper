@@ -36,7 +36,7 @@ docker compose run --rm vk-scraper https://vk.ru/wall-1_2         # конкре
 | `proxies.txt` | прокси |
 | `publics.txt` | список пабликов, создаётся из `defaults/publics.txt` и пополняется сам |
 | `post_state.json` | счётчики обработанных постов |
-| `failed_batches.jsonl` | батчи, не доставленные в коллектор |
+| `failed_batches.jsonl` | батчи, не доставленные в коллектор или ждущие проверки на дубли |
 
 ## Структура
 
