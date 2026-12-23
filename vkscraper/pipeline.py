@@ -8,7 +8,6 @@ import orjson
 from vkscraper import config
 from vkscraper.collect.mapper import parse_comments_response, parse_post_url
 from vkscraper.storage.dedup import UrlDeduplicator
-from vkscraper.storage.state import state_tracker
 from vkscraper.storage.transmitter import BatchTransmitter
 from vkscraper.vk.api import fetch_raw_comments
 from vkscraper.collect.walls import stream_publics_to_queue
@@ -25,7 +24,7 @@ async def run_pipeline_pass(
     t0 = time.perf_counter()
     await transmitter.flush_failed_batches(deduplicator)
 
-    posts_queue: asyncio.Queue[tuple[str, int, int] | None] = asyncio.Queue(
+    posts_queue: asyncio.Queue[tuple[str, int] | None] = asyncio.Queue(
         maxsize=config.POSTS_QUEUE_MAXSIZE
     )
     send_queue: asyncio.Queue[dict | None] = asyncio.Queue(
@@ -51,7 +50,7 @@ async def run_pipeline_pass(
         try:
             if single_urls:
                 for u in single_urls:
-                    await posts_queue.put((u.strip(), 0, 100))
+                    await posts_queue.put((u.strip(), 100))
             else:
                 await stream_publics_to_queue(
                     http, posts_queue, stop_event, config.PUBLICS_FILE
@@ -76,7 +75,7 @@ async def run_pipeline_pass(
                 posts_queue.task_done()
                 break
 
-            post_url, expected_total_count, fetch_count = task_item
+            post_url, fetch_count = task_item
             try:
                 if stop_event.is_set():
                     continue
@@ -90,10 +89,6 @@ async def run_pipeline_pass(
                 )
                 if stop_event.is_set():
                     continue
-
-                actual_count = int(raw_response.get("count", expected_total_count))
-                if actual_count > 0:
-                    state_tracker.mark_processed(f"{owner_id}_{post_id}", actual_count)
 
                 items, deep_threads = parse_comments_response(raw_response)
 
@@ -310,7 +305,6 @@ async def run_pipeline_pass(
     await put_sentinel(send_queue)
     await asyncio.gather(transmitter_task, return_exceptions=True)
 
-    state_tracker.save()
     elapsed = time.perf_counter() - t0
     speed = metrics["valid_comments"] / elapsed if elapsed > 0 else 0
     print(

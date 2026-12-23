@@ -6,7 +6,7 @@
 
 ```bash
 cp .env.example .env                              # заполнить VK_CLIENT_SECRET и STORE_URL
-cp data/proxies.txt.example data/proxies.txt      # вписать прокси (необязательно)
+cp data/proxies.txt.example data/proxies.txt      # вписать прокси (обязательно)
 docker compose up -d --build
 docker compose logs -f
 ```
@@ -35,7 +35,6 @@ docker compose run --rm vk-scraper https://vk.ru/wall-1_2         # конкре
 |---|---|
 | `proxies.txt` | прокси |
 | `publics.txt` | список пабликов, создаётся из `defaults/publics.txt` и пополняется сам |
-| `post_state.json` | счётчики обработанных постов |
 | `failed_batches.v2.jsonl` | батчи, не доставленные в коллектор или ждущие проверки на дубли |
 
 ## Формат item для Exorde
@@ -71,6 +70,12 @@ docker compose run --rm vk-scraper https://vk.ru/wall-1_2         # конкре
 **При обновлении:** старый `data/failed_batches.jsonl` содержит item в прежнем формате и больше не
 досылается, его можно удалить.
 
+## Дедуп
+
+Дубли определяет только Exorde pre-check API, запросы к нему идут строго через прокси: без
+`data/proxies.txt` сборщик не запустится. Локальной истории постов и комментариев нет, каждый проход
+заново собирает всё свежее. Старый `data/post_state.json` больше не читается.
+
 ## Структура
 
 ```
@@ -78,7 +83,7 @@ vkscraper/
   cli.py, config.py, pipeline.py
   vk/        пул прокси и токенов, вызовы API
   collect/   обход стен, разбор комментариев, поиск пабликов
-  storage/   состояние, дедуп URL и отправка в коллектор
+  storage/   дедуп URL и отправка в коллектор
 ```
 
 ## Тесты

@@ -18,7 +18,12 @@ class UrlDeduplicator:
     """
 
     def __init__(self, proxy_urls: list[str]):
-        self._proxies = itertools.cycle(proxy_urls)
+        proxies = [p for p in proxy_urls if p != "DIRECT"]
+        if not proxies:
+            raise SystemExit(
+                f"Дедуп работает только через прокси: заполните {config.PROXIES_FILE}"
+            )
+        self._proxies = itertools.cycle(proxies)
         self._http: AsyncSession | None = None
 
     async def __aenter__(self) -> "UrlDeduplicator":
@@ -31,9 +36,7 @@ class UrlDeduplicator:
         await self._http.close()
 
     async def _request(self, urls: list[str], proxy_url: str) -> set[str]:
-        proxies = (
-            None if proxy_url == "DIRECT" else {"http": proxy_url, "https": proxy_url}
-        )
+        proxies = {"http": proxy_url, "https": proxy_url}
         resp = await self._http.post(
             config.DEDUP_URL,
             data=orjson.dumps({"urls": urls}),

@@ -15,7 +15,6 @@ from vkscraper import config
 from vkscraper.pipeline import run_pipeline_pass
 from vkscraper.collect.discovery import discoverer
 from vkscraper.storage.dedup import UrlDeduplicator
-from vkscraper.storage.state import state_tracker
 from vkscraper.storage.transmitter import BatchTransmitter
 from vkscraper.vk.api import proxy_manager
 
@@ -51,9 +50,8 @@ async def async_main():
     dry_run, daemon, url_args = parse_cli_args(sys.argv[1:])
     send_enabled = config.SEND_TO_COLLECTOR and not dry_run
     target_limit = config.TARGET_ACCEPTED_COUNT
-    state_tracker.persist = not dry_run
 
-    # docker stop шлёт SIGTERM: отменяем задачу, чтобы отработал finally и сохранил состояние
+    # docker stop шлёт SIGTERM: отменяем задачу, чтобы отработал finally
     loop = asyncio.get_running_loop()
     main_task = asyncio.current_task()
     for sig in (signal.SIGTERM, signal.SIGINT):
@@ -118,12 +116,10 @@ async def async_main():
             if maintainer_task:
                 maintainer_task.cancel()
                 await asyncio.gather(maintainer_task, return_exceptions=True)
-            state_tracker.save()
 
 
 def main() -> None:
     try:
         asyncio.run(async_main())
     except (KeyboardInterrupt, asyncio.CancelledError):
-        state_tracker.save()
-        print("\nОстановка по сигналу. Состояние сохранено.")
+        print("\nОстановка по сигналу.")

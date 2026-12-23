@@ -7,7 +7,6 @@ from curl_cffi.requests import AsyncSession
 
 from vkscraper import config
 from vkscraper.collect.discovery import discoverer
-from vkscraper.storage.state import state_tracker
 from vkscraper.vk.api import make_vk_url, vk_api_post
 
 
@@ -39,7 +38,7 @@ async def stream_publics_to_queue(
 ) -> int:
     """
     Продюсер этапа 1: обходит паблики и кладёт в posts_queue
-    только посты, где появились новые комментарии.
+    все свежие посты с комментариями (дубли отсеивает только API дедупа).
     """
     slugs = load_public_slugs(publics_file)
     total = len(slugs)
@@ -49,7 +48,7 @@ async def stream_publics_to_queue(
 
     seen_posts: set[str] = set()
     seen_lock = asyncio.Lock()
-    stats = {"scanned": 0, "enqueued": 0, "skipped_unchanged": 0}
+    stats = {"scanned": 0, "enqueued": 0}
 
     print(
         f"[Stage 1: Walls] Запускаю сканирование {total} пабликов "
@@ -101,7 +100,7 @@ async def stream_publics_to_queue(
 
                     comments_info = post.get("comments") or {}
                     current_count = int(comments_info.get("count", 0))
-                    if comments_info.get("can_post") == 0 and current_count == 0:
+                    if current_count == 0:
                         continue
 
                     dt = datetime.fromtimestamp(int(ts), tz=timezone.utc)
@@ -111,20 +110,15 @@ async def stream_publics_to_queue(
                         break
 
                     post_key = f"{owner_id}_{post_id}"
-                    delta = state_tracker.check_and_get_delta(post_key, current_count)
-                    if delta == 0:
-                        stats["skipped_unchanged"] += 1
-                        continue
-
                     post_url = make_vk_url(f"wall{post_key}")
                     async with seen_lock:
                         if post_url in seen_posts:
                             continue
                         seen_posts.add(post_url)
 
-                    # Запрашиваем ровно столько свежих комментариев, сколько нужно (от 20 до 100)
-                    fetch_count = min(100, max(20, delta + 10))
-                    task_payload = (post_url, current_count, fetch_count)
+                    # Запрашиваем ровно столько свежих комментариев, сколько есть под постом (от 20 до 100)
+                    fetch_count = min(100, max(20, current_count + 10))
+                    task_payload = (post_url, fetch_count)
 
                     while not stop_event.is_set():
                         try:
@@ -145,7 +139,6 @@ async def stream_publics_to_queue(
     await asyncio.gather(*workers, return_exceptions=True)
     print(
         f"[Stage 1: Walls] Пабликов: {stats['scanned']}/{total} | "
-        f"в очередь: {stats['enqueued']} | "
-        f"пропущено без новых комм.: {stats['skipped_unchanged']}"
+        f"в очередь: {stats['enqueued']}"
     )
     return stats["enqueued"]

@@ -3,6 +3,8 @@ import os
 import tempfile
 import time
 
+import pytest
+
 os.environ.setdefault("VK_CLIENT_SECRET", "test")
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
 
@@ -101,3 +103,8 @@ def test_unchecked_items_are_never_sent(monkeypatch, tmp_path):
         assert sent == [{"url": "u2"}] and not path.exists()
 
     asyncio.run(run())
+
+
+def test_dedup_requires_proxy():
+    with pytest.raises(SystemExit):
+        UrlDeduplicator(["DIRECT"])
