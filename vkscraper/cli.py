@@ -84,9 +84,11 @@ async def async_main():
     ):
         t_warm = time.perf_counter()
         print("[Prewarm] Прогреваю пул токенов для прокси...")
-        warmed = await proxy_manager.prewarm_pool(http, batch_size=20)
+        warmed = await proxy_manager.prewarm_pool(
+            http, min_ready=(len(proxy_manager.proxy_urls) + 1) // 2
+        )
         print(
-            f"[Prewarm] Готово за {time.perf_counter() - t_warm:.2f} сек! Активных токенов: {warmed}/{len(proxy_manager.proxy_urls)}\n"
+            f"[Prewarm] Готово за {time.perf_counter() - t_warm:.2f} сек! Активных токенов: {warmed}/{len(proxy_manager.proxy_urls)}, остальные в фоне\n"
         )
 
         global_stop = asyncio.Event()
@@ -123,6 +125,7 @@ async def async_main():
             if maintainer_task:
                 maintainer_task.cancel()
                 await asyncio.gather(maintainer_task, return_exceptions=True)
+            await proxy_manager.close()
             state_tracker.save()
 
 

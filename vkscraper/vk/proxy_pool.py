@@ -24,6 +24,7 @@ class AsyncProxySessionManager:
         self._last_used_at: dict[str, float] = {}
         self._fail_counts: dict[str, int] = {}
         self._locks: dict[str, asyncio.Lock] = {}
+        self._warm_tasks: set[asyncio.Task] = set()
 
         if filepath:
             try:
@@ -152,8 +153,27 @@ class AsyncProxySessionManager:
                 return new_sess
             return None
 
-    async def prewarm_pool(self, http: AsyncSession, batch_size: int = 15) -> int:
-        """Плавно прогревает токены для всех здоровых прокси пачками без пиковой нагрузки."""
+    async def _warm_one(
+        self, http: AsyncSession, proxy_url: str, limit: asyncio.Semaphore
+    ) -> bool:
+        async with limit:
+            sess = await self.get_session_for_proxy(http, proxy_url, force_refresh=True)
+        if sess:
+            self.mark_success(proxy_url)
+            self._cooldown_until.pop(proxy_url, None)
+            return True
+        # не ответил на прогреве — сразу в карантин, чтобы не тормозить воркеров
+        self._cooldown_until[proxy_url] = time.monotonic() + 90.0
+        return False
+
+    async def prewarm_pool(
+        self, http: AsyncSession, concurrency: int = 50, min_ready: int | None = None
+    ) -> int:
+        """
+        Прогревает токены скользящим окном: медленный прокси занимает только свой слот.
+        С min_ready возвращает управление, как только готово столько токенов,
+        остальные догреваются в фоне.
+        """
         now_mono = time.monotonic()
         now_unix = time.time()
         to_warm = []
@@ -169,28 +189,30 @@ class AsyncProxySessionManager:
                 or (sess.get("expired_at", 0) - now_unix) < 2700
             ):
                 to_warm.append(p)
+                if not sess:
+                    # пока токена нет, pick_proxy не выбирает этот прокси
+                    self._cooldown_until[p] = now_mono + 30.0
 
-        if not to_warm:
-            return len(self._sessions)
+        limit = asyncio.Semaphore(concurrency)
+        tasks = [asyncio.create_task(self._warm_one(http, p, limit)) for p in to_warm]
+        for task in tasks:
+            self._warm_tasks.add(task)
+            task.add_done_callback(self._warm_tasks.discard)
 
-        for i in range(0, len(to_warm), batch_size):
-            chunk = to_warm[i : i + batch_size]
-            tasks = [
-                asyncio.create_task(
-                    self.get_session_for_proxy(http, p, force_refresh=True)
-                )
-                for p in chunk
-            ]
-            results = await asyncio.gather(*tasks, return_exceptions=True)
-            for p, res in zip(chunk, results):
-                if isinstance(res, dict):
-                    self.mark_success(p)
-                else:
-                    self.mark_failure(p, cooldown_sec=90.0)
-            if i + batch_size < len(to_warm):
-                await asyncio.sleep(0.25)
+        ready = 0
+        for next_done in asyncio.as_completed(tasks):
+            ready += await next_done
+            if min_ready is not None and ready >= min_ready:
+                break
 
         return len(self._sessions)
+
+    async def close(self) -> None:
+        """Отменяет фоновый прогрев перед закрытием HTTP-сессии."""
+        tasks = list(self._warm_tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     async def token_maintainer_loop(
         self, http: AsyncSession, stop_event: asyncio.Event
@@ -201,7 +223,7 @@ class AsyncProxySessionManager:
                 await asyncio.wait_for(stop_event.wait(), timeout=300.0)
                 break
             except asyncio.TimeoutError:
-                refreshed_total = await self.prewarm_pool(http, batch_size=10)
+                refreshed_total = await self.prewarm_pool(http, concurrency=10)
                 print(
                     f"[TokenMaintainer] Активных прогретых токенов в пуле: {refreshed_total}/{len(self.proxy_urls)}"
                 )
