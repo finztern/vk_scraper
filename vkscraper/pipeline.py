@@ -7,6 +7,7 @@ import orjson
 
 from vkscraper import config
 from vkscraper.collect.mapper import parse_comments_response, parse_post_url
+from vkscraper.storage.dedup import UrlDeduplicator
 from vkscraper.storage.state import state_tracker
 from vkscraper.storage.transmitter import BatchTransmitter
 from vkscraper.vk.api import fetch_raw_comments
@@ -18,6 +19,7 @@ async def run_pipeline_pass(
     transmitter: BatchTransmitter,
     target_limit: int | None,
     single_urls: list[str],
+    deduplicator: UrlDeduplicator | None = None,
 ) -> tuple[int, int, int]:
     """Один полный прогон потокового конвейера (Walls -> Comments + Deep Threads -> Transmitter)."""
     t0 = time.perf_counter()
@@ -29,6 +31,11 @@ async def run_pipeline_pass(
     send_queue: asyncio.Queue[dict | None] = asyncio.Queue(
         maxsize=config.SEND_QUEUE_MAXSIZE
     )
+    dedup_queue: asyncio.Queue[dict | None] = asyncio.Queue(
+        maxsize=config.SEND_QUEUE_MAXSIZE
+    )
+    # без дедупа комментарии идут сразу в очередь отправки
+    output_queue = dedup_queue if deduplicator else send_queue
     stop_event = asyncio.Event()
 
     metrics = {
@@ -37,6 +44,8 @@ async def run_pipeline_pass(
         "valid_comments": 0,
         "accepted_comments": 0,
         "sample_printed": False,
+        "duplicates": 0,
+        "unchecked": 0,
         "last_activity": time.monotonic(),
     }
 
@@ -129,13 +138,51 @@ async def run_pipeline_pass(
                         while not stop_event.is_set():
                             try:
                                 await asyncio.wait_for(
-                                    send_queue.put(item), timeout=0.5
+                                    output_queue.put(item), timeout=0.5
                                 )
                                 break
                             except asyncio.TimeoutError:
                                 continue
             finally:
                 posts_queue.task_done()
+
+    async def dedup_worker():
+        batch: list[dict] = []
+        finished = False
+        while not finished and not stop_event.is_set():
+            idle = False
+            try:
+                item = await asyncio.wait_for(
+                    dedup_queue.get(), timeout=config.DEDUP_FLUSH_SEC
+                )
+                if item is None:
+                    finished = True
+                else:
+                    batch.append(item)
+            except asyncio.TimeoutError:
+                idle = True
+
+            if not batch or not (
+                finished or idle or len(batch) >= config.DEDUP_BATCH_SIZE
+            ):
+                continue
+
+            duplicates = await deduplicator.find_duplicates([it["url"] for it in batch])
+            if duplicates is None:
+                metrics["unchecked"] += len(batch)
+                fresh = batch
+            else:
+                fresh = [it for it in batch if it["url"] not in duplicates]
+                metrics["duplicates"] += len(batch) - len(fresh)
+            batch = []
+
+            for item in fresh:
+                while not stop_event.is_set():
+                    try:
+                        await asyncio.wait_for(send_queue.put(item), timeout=0.5)
+                        break
+                    except asyncio.TimeoutError:
+                        continue
 
     async def transmitter_worker():
         buffer: list[dict] = []
@@ -208,6 +255,10 @@ async def run_pipeline_pass(
         asyncio.create_task(comment_fetcher_worker())
         for _ in range(config.POSTS_WORKERS)
     ]
+    dedup_tasks = [
+        asyncio.create_task(dedup_worker())
+        for _ in range(config.DEDUP_WORKERS if deduplicator else 0)
+    ]
     transmitter_task = asyncio.create_task(transmitter_worker())
 
     async def wait_workers():
@@ -226,7 +277,6 @@ async def run_pipeline_pass(
 
         if producer_task.done() and (now - metrics["last_activity"]) > 20.0:
             print("  [~] Завершаю оставшиеся медленные запросы...")
-            stop_event.set()
             for t in fetcher_tasks:
                 t.cancel()
             break
@@ -244,10 +294,19 @@ async def run_pipeline_pass(
         await asyncio.sleep(0.2)
 
     await done_monitor
-    try:
-        await asyncio.wait_for(send_queue.put(None), timeout=1.0)
-    except Exception:
-        transmitter_task.cancel()
+    async def put_sentinel(queue: asyncio.Queue):
+        while not stop_event.is_set():
+            try:
+                await asyncio.wait_for(queue.put(None), timeout=0.5)
+                return
+            except asyncio.TimeoutError:
+                continue
+
+    # сначала дедуп дочищает свою очередь, затем останавливаем отправщика
+    for _ in dedup_tasks:
+        await put_sentinel(dedup_queue)
+    await asyncio.gather(*dedup_tasks)
+    await put_sentinel(send_queue)
     await asyncio.gather(transmitter_task, return_exceptions=True)
 
     state_tracker.save()
@@ -256,7 +315,8 @@ async def run_pipeline_pass(
     print(
         f"\n[Прогон завершён за {elapsed:.2f} сек | {speed:.1f} комм./сек] "
         f"Постов: {metrics['posts_done']}, глубоких веток: {metrics['deep_threads_done']}, "
-        f"валидных комм.: {metrics['valid_comments']}, принято (to_gpu): {metrics['accepted_comments']}"
+        f"валидных комм.: {metrics['valid_comments']}, принято (to_gpu): {metrics['accepted_comments']}, "
+        f"дублей отсеяно: {metrics['duplicates']}, без проверки: {metrics['unchecked']}"
     )
     return (
         metrics["posts_done"],

@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import signal
 import sys
 import time
@@ -14,6 +15,7 @@ except ImportError:
 from vkscraper import config
 from vkscraper.pipeline import run_pipeline_pass
 from vkscraper.collect.discovery import discoverer
+from vkscraper.storage.dedup import UrlDeduplicator
 from vkscraper.storage.state import state_tracker
 from vkscraper.storage.transmitter import BatchTransmitter
 from vkscraper.vk.api import proxy_manager
@@ -74,6 +76,11 @@ async def async_main():
     async with (
         AsyncSession(impersonate="chrome131", max_clients=max_clients) as http,
         BatchTransmitter(config.STORE_URL, send_enabled) as transmitter,
+        (
+            UrlDeduplicator(proxy_manager.proxy_urls)
+            if config.DEDUP_ENABLED
+            else contextlib.nullcontext()
+        ) as deduplicator,
     ):
         t_warm = time.perf_counter()
         print("[Prewarm] Прогреваю пул токенов для прокси...")
@@ -96,7 +103,9 @@ async def async_main():
                 if daemon:
                     print(f"\n================ ЦИКЛ #{cycle_num} ================")
 
-                await run_pipeline_pass(http, transmitter, target_limit, url_args)
+                await run_pipeline_pass(
+                    http, transmitter, target_limit, url_args, deduplicator
+                )
 
                 if not url_args:
                     print("\n[Discovery] Запускаю поиск и проверку новых пабликов...")
