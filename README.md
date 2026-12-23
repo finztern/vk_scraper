@@ -36,7 +36,40 @@ docker compose run --rm vk-scraper https://vk.ru/wall-1_2         # конкре
 | `proxies.txt` | прокси |
 | `publics.txt` | список пабликов, создаётся из `defaults/publics.txt` и пополняется сам |
 | `post_state.json` | счётчики обработанных постов |
-| `failed_batches.jsonl` | батчи, не доставленные в коллектор или ждущие проверки на дубли |
+| `failed_batches.v2.jsonl` | батчи, не доставленные в коллектор или ждущие проверки на дубли |
+
+## Формат item для Exorde
+
+`domain` и host в `url` всегда `vk.ru` (независимо от `VK_DOMAIN`), поле `platform` не отправляется,
+`author` — сырой `from_id` строкой. Сборщик отправляет только комментарии, посты не отправляются.
+
+Комментарий (`owner=-123456`, `post=789`, `comment=4567`):
+
+```json
+{
+  "url": "https://vk.ru/wall-123456_789?reply=4567",
+  "domain": "vk.ru",
+  "external_id": "-123456_789:reply:4567",
+  "external_parent_id": "-123456_789"
+}
+```
+
+Пост:
+
+```json
+{
+  "url": "https://vk.ru/wall-123456_789",
+  "domain": "vk.ru",
+  "external_id": "-123456_789",
+  "external_parent_id": null
+}
+```
+
+У ответа в ветке к `url` добавляется `&thread={root_id}`, а `external_parent_id` равен
+`-123456_789:reply:{id родительского комментария}`.
+
+**При обновлении:** старый `data/failed_batches.jsonl` содержит item в прежнем формате и больше не
+досылается, его можно удалить.
 
 ## Структура
 

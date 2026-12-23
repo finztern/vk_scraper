@@ -32,7 +32,7 @@ DATA_DIR = Path(_str("DATA_DIR", "data"))
 PUBLICS_FILE = str(DATA_DIR / "publics.txt")
 PROXIES_FILE = str(DATA_DIR / "proxies.txt")
 STATE_FILE = str(DATA_DIR / "post_state.json")
-FAILED_BATCHES_FILE = str(DATA_DIR / "failed_batches.jsonl")
+FAILED_BATCHES_FILE = str(DATA_DIR / "failed_batches.v2.jsonl")
 PROXY_SCHEME = _str("PROXY_SCHEME", "http")
 
 STORE_URL = _str("STORE_URL", "http://127.0.0.1:9000/store_items")

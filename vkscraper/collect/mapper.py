@@ -7,6 +7,14 @@ from vkscraper import config
 from vkscraper.vk.api import make_vk_url
 
 
+# Канонический домен item для Exorde: не зависит от VK_DOMAIN (домена запросов к API)
+EXORDE_DOMAIN = "vk.ru"
+
+
+def comment_external_id(post_key: str, comment_id: int) -> str:
+    return f"{post_key}:reply:{comment_id}"
+
+
 def parse_post_url(url: str) -> tuple[int, int]:
     match = re.search(r"wall(-?\d+)_(\d+)", url)
     if not match:
@@ -75,20 +83,17 @@ def map_single_comment(
         return None
 
     created_at = dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-    if root_thread_id:
-        url = make_vk_url(
-            f"wall{owner_id}_{post_id}?reply={cid}&thread={root_thread_id}"
-        )
-    else:
-        url = make_vk_url(f"wall{owner_id}_{post_id}?reply={cid}")
+    # Корневой комментарий ветки не может быть ответом на самого себя
+    if root_thread_id == cid:
+        root_thread_id = None
 
-    reply_to = comment.get("reply_to_comment")
-    if reply_to:
-        external_parent_id = f"{owner_id}_{reply_to}"
-    elif root_thread_id:
-        external_parent_id = f"{owner_id}_{root_thread_id}"
-    else:
-        external_parent_id = f"{owner_id}_{post_id}"
+    post_key = f"{owner_id}_{post_id}"
+    url = f"https://{EXORDE_DOMAIN}/wall{post_key}?reply={cid}"
+    if root_thread_id:
+        url += f"&thread={root_thread_id}"
+
+    parent_cid = comment.get("reply_to_comment") or root_thread_id
+    external_parent_id = comment_external_id(post_key, parent_cid) if parent_cid else post_key
 
     if from_id > 0:
         username = profiles_map.get(from_id, {}).get("screen_name") or f"id{from_id}"
@@ -108,10 +113,10 @@ def map_single_comment(
 
     return {
         "created_at": created_at,
-        "domain": config.VK_DOMAIN,
+        "domain": EXORDE_DOMAIN,
         "url": url,
         "content": content,
-        "external_id": f"{owner_id}_{cid}",
+        "external_id": comment_external_id(post_key, cid),
         "external_parent_id": external_parent_id,
         "author": str(from_id),
         "username": username,
